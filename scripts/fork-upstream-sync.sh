@@ -7,8 +7,8 @@ git config user.email 6687068+nehcuoh@users.noreply.github.com
 if ! git remote get-url upstream >/dev/null 2>&1; then
   git remote add upstream https://github.com/Fei-Craft/DS-Bot.git
 fi
-git fetch upstream dev main
-git fetch origin dev main
+git fetch --no-tags upstream '+refs/heads/dev:refs/remotes/upstream/dev' '+refs/heads/main:refs/remotes/upstream/main'
+git fetch --no-tags origin '+refs/heads/dev:refs/remotes/origin/dev' '+refs/heads/main:refs/remotes/origin/main'
 failed=0
 summary="${GITHUB_STEP_SUMMARY:-/dev/stdout}"
 for branch in dev main; do
