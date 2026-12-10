@@ -92,6 +92,9 @@ async function publish() {
   const tag = `v${version}`
   // Create a tag only after the complete package and checksum are ready.
   if (!git('ls-remote', 'origin', `refs/tags/${tag}`)) git('push', 'origin', `${sha}:refs/tags/${tag}`)
+  const tagRefs = git('ls-remote', 'origin', `refs/tags/${tag}`, `refs/tags/${tag}^{}`).split('\n')
+  const taggedSha = (tagRefs.find(line => line.endsWith('^{}')) ?? tagRefs[0]).split(/\s+/u)[0]
+  if (taggedSha !== sha) throw new Error('Remote release tag does not point at the built commit; refusing to attach assets')
   let release = api(`repos/${FORK}/releases/tags/${tag}`, true)
   if (release && !release.draft && process.env.INPUT_FORCE !== 'true') throw new Error('Release appeared during build; refusing to overwrite it without force')
   if (!release) {
