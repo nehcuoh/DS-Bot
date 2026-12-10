@@ -11,13 +11,13 @@
     "multi-agent",
     "agents"
   ],
-  "homepage": "https://github.com/Fei-Craft/DS-Bot#readme",
+  "homepage": "https://github.com/nehcuoh/DS-Bot#readme",
   "bugs": {
-    "url": "https://github.com/Fei-Craft/DS-Bot/issues"
+    "url": "https://github.com/nehcuoh/DS-Bot/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Fei-Craft/DS-Bot.git",
+    "url": "git+https://github.com/nehcuoh/DS-Bot.git",
     "directory": "ds-bot"
   },
   "license": "Apache-2.0",

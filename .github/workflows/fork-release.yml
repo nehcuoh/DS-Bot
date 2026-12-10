@@ -1,0 +1,90 @@
+name: Fork macOS release
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Stable version override (empty uses latest upstream release)
+        type: string
+        required: false
+      force:
+        description: Rebuild an existing release without moving its tag
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fork-maintenance
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'nehcuoh/DS-Bot' && vars.FORK_RELEASE_ENABLED == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      INPUT_VERSION: ${{ inputs.version }}
+      INPUT_FORCE: ${{ inputs.force }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Validate upstream synchronization and choose immutable build commit
+        id: plan
+        run: node app/scripts/fork-release.mjs plan
+      - name: Check out the selected main commit
+        if: steps.plan.outputs.skip != 'true'
+        run: git checkout --detach "$BUILD_SHA"
+        env:
+          BUILD_SHA: ${{ steps.plan.outputs.sha }}
+      - name: Install locked dependencies
+        if: steps.plan.outputs.skip != 'true'
+        working-directory: app
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: npm ci --no-fund --no-audit
+      - name: Set build-only version and seed Electron checksums
+        if: steps.plan.outputs.skip != 'true'
+        env:
+          BUILD_VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          node app/scripts/fork-release.mjs version
+          cd app
+          node scripts/seed-electron-checksums.mjs
+      - name: Build macOS arm64 zip without publishing
+        if: steps.plan.outputs.skip != 'true'
+        working-directory: app
+        env:
+          ELECTRON_BUILDER_COMPRESSION_LEVEL: '5'
+          GH_TOKEN: ''
+          GITHUB_TOKEN: ''
+        # dist.mjs already adds --publish never; repeating the flag makes it an array.
+        run: npm run dist -- --mac zip --arm64
+      - name: Verify packaged architecture and signature
+        if: steps.plan.outputs.skip != 'true'
+        run: |
+          exe="app/dist-pack/mac-arm64/DS Bot.app/Contents/MacOS/DS Bot"
+          file -b "$exe" | grep -F arm64
+          codesign --verify --deep --strict "app/dist-pack/mac-arm64/DS Bot.app"
+          cd app
+          node scripts/check-packed.mjs
+      - name: Prepare checksums and publish only the two macOS assets
+        if: steps.plan.outputs.skip != 'true'
+        env:
+          BUILD_VERSION: ${{ steps.plan.outputs.version }}
+          BUILD_SHA: ${{ steps.plan.outputs.sha }}
+        run: node app/scripts/fork-release.mjs publish
+      - name: Discard build-only version changes
+        if: always()
+        run: git restore -- app/package.json ds-bot/package.json
