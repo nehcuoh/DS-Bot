@@ -10,14 +10,14 @@
 //     [--merge-manifest <manifest.json>]
 //
 // It prints the notes with the table on top. MIRROR_BASE, when set, is a URL that holds the
-// packages under the same names; GITHUB_REPOSITORY names the repository (default Fei-Craft/DS-Bot).
+// packages under the same names; GITHUB_REPOSITORY names the repository (default nehcuoh/DS-Bot).
 import { createHash } from 'node:crypto'
 import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { copyFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-export const REPO = 'Fei-Craft/DS-Bot'
+export const REPO = 'nehcuoh/DS-Bot'
 // The order of the table: Windows first, where most downloads are; the phone app last.
 export const PACKAGES = [
   { file: 'win-x64.exe', system: '**Windows 10/11 (64-bit / 64 位)**', note: 'Double-click to install / 双击安装' },

@@ -25,7 +25,7 @@ DS Bot 是一个基于 [DeepSeek Harness](https://github.com/deepseek-ai/deepsee
 
 **桌面应用（Windows、macOS、Linux）**
 
-桌面应用自带锁定版本的 DSH，不需要先装 DSH。直接在 [dsbot.app](https://dsbot.app) 或 [Releases](https://github.com/Fei-Craft/DS-Bot/releases/latest) 下载对应系统的安装包，打开后在设置里配好模型即可使用（也可以直接复制你原来在 DSH 里的 Bot 团队）。
+这个个人 fork 仅构建 macOS Apple 芯片版桌面应用，从[本仓库 Releases](https://github.com/nehcuoh/DS-Bot/releases/latest) 下载并检查更新。应用自带锁定版本的 DSH，安装后在设置中配置模型即可使用；其他平台及 Android 应用仍从上游项目下载。
 
 如果安装或打开时提示未签名拦截：Windows 点 **更多信息** → **仍要运行**；macOS 在 **系统设置** → **隐私与安全性** 里点 **仍要打开**。
 
