@@ -49,7 +49,7 @@ import { viaOf } from '../shared/im-platforms.js'
 import { foregroundAddress, isMissingSessionError, ownChatSessions, pushThreadPart, roomMemberAddress, successorOfMovedPart, taskAddress, threadCurrent, threadCurrentOfPart, threadOf, threadOfPart } from './threads.js'
 import { isScheduleChangeNotice } from './schedules.js'
 import { findMalformedToolHistory, isCorruptSessionError } from './session-log-repair.js'
-import { checkShownView, normalizeView, readViewReply, viewCardText, viewReply, viewReplyText } from 'deep-view/core'
+import { normalizeView, readViewReply, resolveViewInput, viewCardText, viewReply, viewReplyText } from '../deep-view/core.js'
 
 export { findMalformedToolHistory }
 
@@ -2963,15 +2963,13 @@ export function install(rt) {
     // including prompts the target already claimed out of its inbox before flush failed.
     const { seenTransferIds, seenExchangeIds } = collectTargetSeen(agent)
     const recoveryEntry = recordToolHistoryRecovery ? toolHistoryRecovered.get(target) : undefined
-    // The source owner of a group relay Session carries a roomId and no botId (the room's
-    // own parts in state.rooms[].parts and the switching jobs they spawn). Its inbox can
-    // still hold `[SCHEDULE CHANGE]` notices persisted before schedules.js dropped them
-    // at insertion. Forwarding one would call followup() — a wake — and even though the
-    // insertion filter then removes the copy, DSH still opens the turn the wake reserved,
-    // so the fresh relay part burns a turn boundary and, whenever its clock injection is
-    // due, a whole model step on nothing. The notice is noise the relay never reads: it
-    // is dropped here, beside the working-directory skip, before it can wake anything.
-    const relaySource = owner?.roomId !== undefined && owner?.botId === undefined
+    // A `[SCHEDULE CHANGE]` notice declares itself "not a delivery of the task and needs
+    // no action", and the wake gate in schedules.js collapses any batch whose only waking
+    // input is one — so a forwarded notice can never do anything but burn a turn boundary
+    // on the fresh part. It is dropped here, beside the working-directory skip, before it
+    // can wake anything, on every Session kind: relay Sessions never read it at all, and
+    // on a Bot's own chat it only ever repeats the migration the switch itself performs.
+    // Genuine [SCHEDULE REMINDER] deliveries are never matched and always hand on.
     let flushNeeded = false
     for (const [index, message] of messages.entries()) {
       if (onForwarded && index > 0) {
@@ -2985,7 +2983,7 @@ export function install(rt) {
       // DSH's notice of a folder change is about the Session it was queued in; the part
       // that goes on has its own folder, which its handoff names.
       if (kind === 'working-directory') continue
-      if (relaySource && isScheduleChangeNotice(message)) continue
+      if (isScheduleChangeNotice(message)) continue
       if (recoveryEntry !== undefined) addToolHistoryRecoveryKeys(recoveryEntry.forwardedTransferIds, message)
       const explicitTransfer = message.source?.transferId
       const key = transferKeyOf(message)
@@ -3063,23 +3061,16 @@ export function install(rt) {
   const removeForMove = (agent, messages) => {
     for (const message of messages) removeMessageForMove(agent, message)
   }
-  const isRelayAgent = (agent) => {
-    const id = agent?.id
-    if (typeof id !== 'string' || id === '') return false
-    if (rt.roomOf(id) !== undefined) return true
-    const past = rt.pastOwners?.get?.(id)
-    return past !== undefined && past.roomId !== undefined && past.botId === undefined
-  }
   const wake = (agent, priorityIds) => {
     const pending = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
     removeForMove(agent, pending)
-    // Drop any remaining pre-upgrade [SCHEDULE CHANGE] notices on relay sessions before
-    // choosing which remaining item receives wakeup=true; otherwise a second consecutive
-    // notice would consume wakeup=true and get deleted on insert, leaving real reminders
-    // behind it re-enqueued with wakeup=false and stranded.
-    const kept = isRelayAgent(agent)
-      ? pending.filter(message => !isScheduleChangeNotice(message))
-      : pending
+    // Drop any remaining pre-upgrade [SCHEDULE CHANGE] notices on every session before
+    // choosing which remaining item receives wakeup=true. On a relay a notice would
+    // consume wakeup=true and get deleted on insert, stranding real reminders re-enqueued
+    // behind it with wakeup=false; on a Bot's own chat the admission gate collapses it
+    // anyway, so waking on it would burn a bare turn boundary for nothing. Genuine
+    // [SCHEDULE REMINDER] deliveries are never matched.
+    const kept = pending.filter(message => !isScheduleChangeNotice(message))
     const silent = kept.filter(isSilentRelay)
     const active = kept.filter(message => !isSilentRelay(message))
     // Keep PAUSE_NOTE and rolled-back turn input ahead of newer steered follow-ups in next-step.
@@ -4182,8 +4173,12 @@ export function install(rt) {
   // Consecutive automatic mid-turn / runtime-lost part switches per live session,
   // carried across `resume: true` handoffs and cleared on user input, Continue, or a clean turn finish.
   const autoSwitchChains = new Map()
-  const clearAutoSwitchChain = (id) => {
-    if (typeof id === 'string' && id !== '') autoSwitchChains.delete(id)
+  const clearAutoSwitchChain = (id, { turn, respectHandoffTurn = false } = {}) => {
+    if (typeof id !== 'string' || id === '') return
+    const entry = autoSwitchChains.get(id)
+    if (entry === undefined) return
+    if (respectHandoffTurn && Number.isInteger(entry.minReleaseTurn) && (!Number.isInteger(turn) || turn < entry.minReleaseTurn)) return
+    autoSwitchChains.delete(id)
   }
 
   function startSwitch(agent, { idle = false, resume = false, carry = [], carriedIds, info, joined, overflow = false, contentBlocked = false, blockedRoomSeq: recoveryRoomSeq, manualClean = false, runtimeLost = false, toolHistoryRepair = false, failed, bare = false, folder = false, cutoff = false, engine = false, preset = false, hard = overflow || contentBlocked || manualClean || runtimeLost || toolHistoryRepair || folder || engine || cutoff || preset } = {}) {
@@ -4433,6 +4428,15 @@ export function install(rt) {
         }
         throw error
       }
+      // #732: register the outgoing part's owner before archiving it. indexSessions
+      // rebuilds pastOwners from the state's segments alone, so any save between the
+      // move commit and the archive could otherwise leave a lookup without an owner
+      // for the archived part — exactly the window an external gateway hits when it
+      // resolves the old Session after seeing it archived.
+      rt.pastOwners?.set?.(agent.id, {
+        ...(job.botId !== undefined ? { botId: job.botId } : {}),
+        ...(job.roomId !== undefined ? { roomId: job.roomId } : {}),
+      })
       await ctx.workspaceRegistry.archiveSession(agent.id, { stopActivity: true })
         .then(() => {
           finishMove?.()
@@ -4449,6 +4453,37 @@ export function install(rt) {
           job.kept = true
           rt.warn('ds-bot: earlier part %s not archived: %s', agent.id, error)
         })
+      // #732: the part switch itself succeeded once the fresh part exists and carries
+      // the input — even when archiving the old part failed transiently (the kept-part
+      // retry archives it later), which is exactly the degraded path where external
+      // consumers most need to know where the conversation went: they still see the
+      // blocked turn but the old Session may never appear archived. Consumers of DSH's
+      // turn stream otherwise only see a blocked turn and an archived Session; one
+      // explicit handoff event on the external API's event stream tells them where
+      // the conversation went.
+      if (job.moved) {
+        const reason = job.overflow ? 'overflow'
+          : job.contentBlocked ? 'content-blocked'
+          : job.manualClean ? 'manual-clean'
+          : job.runtimeLost ? 'runtime-lost'
+          : job.toolHistoryRepair ? 'tool-history-repair'
+          : job.folder ? 'folder'
+          : job.engine ? 'engine'
+          : job.cutoff ? 'cutoff'
+          : job.preset ? 'preset'
+          : job.failed !== undefined ? 'failure'
+          : job.hard ? 'context-full' : 'switch'
+        try {
+          rt.apiEmitGlobal?.('bot.part-switched', {
+            ...(job.botId !== undefined ? { botId: job.botId } : {}),
+            ...(job.roomId !== undefined ? { roomId: job.roomId } : {}),
+            fromSessionId: agent.id,
+            toSessionId: job.next ?? currentOf(job),
+            ...(job.partNumber !== undefined ? { part: job.partNumber } : {}),
+            reason,
+          })
+        } catch { /* event emission never aborts a switch */ }
+      }
     }
   }
 
@@ -4543,6 +4578,7 @@ export function install(rt) {
     const parts = bot === undefined ? partsOf(undefined, room.id)
       : room !== undefined ? partsOf(bot.id, room.id) : partsOfThread(bot.id, agent.id)
     const number = parts.length
+    job.partNumber = number + 1
     const taskEntry = rt.taskBySession?.(agent.id)?.task
     const taskRoom = taskEntry?.roomId !== undefined ? rt.roomOf(taskEntry.roomId) : undefined
     const effectiveRoom = room ?? taskRoom
@@ -5011,14 +5047,15 @@ export function install(rt) {
     }
     // Transfer runaway-guard and auto-switch chain state only after the move commits so
     // a rollback on save/route failure leaves the old part's counters intact.
-    if (resume) {
+    if (resume || job.overflow === true) {
       const prevChain = autoSwitchChains.get(agent.id) ?? { resumeSwitches: 0, runtimeLostSwitches: 0 }
       autoSwitchChains.delete(agent.id)
       autoSwitchChains.set(freshId, {
         resumeSwitches: job.runtimeLost ? prevChain.resumeSwitches : prevChain.resumeSwitches + 1,
         runtimeLostSwitches: job.runtimeLost ? prevChain.runtimeLostSwitches + 1 : prevChain.runtimeLostSwitches,
+        ...(job.overflow === true ? { minReleaseTurn: 2 } : {}),
       })
-      rt.carryRunawayGuard?.(agent.id, freshId)
+      if (resume) rt.carryRunawayGuard?.(agent.id, freshId)
     } else {
       autoSwitchChains.delete(agent.id)
     }
@@ -5566,15 +5603,18 @@ export function install(rt) {
     const current = folders.get(agent.session)
     if (current === undefined) return next()
     await rt.load()
-    // A group's own Session keeps its configured group folder (`room.workDir`) when
+    // A group's own Session works in its configured group folder (`room.workDir`) when
     // present and falls back to the team workspace only when no group folder is set
-    // or the group folder is missing on disk (#710).
+    // or the group folder is missing on disk (#710). A folder set after the Session
+    // started moves it there too: the group Session's cwd is the root the right
+    // column's file tree and terminal read, so leaving it in the team workspace shows
+    // the wrong folder (#2150).
     const room = rt.roomOf(agent.id)
     if (room !== undefined) {
       const wanted = rt.workDirOf({ roomId: room.id })
       if (wanted !== undefined) {
         if (await rt.isFolder(wanted)) {
-          if (current === wanted || await rt.isFolder(current)) return next()
+          if (current === wanted) return next()
           await folders.set(agent, wanted, context.signal)
             .catch(error => rt.warn('ds-bot: the group chat works in %s and could not change to %s: %s', current, wanted, error))
           return next()
@@ -5799,6 +5839,12 @@ export function install(rt) {
   // opened before or during room estimation are never interrupted below hard.
   async function tryIdleContextSwitch(agent, { tokens, lines, overflow = false, local = false, recordRoomFailure = true }) {
     if (switches.has(agent.id) || !isAgentIdle(agent)) return false
+    if (overflow && (autoSwitchChains.get(agent.id)?.resumeSwitches ?? 0) >= AUTO_SWITCH_RESUME_LIMIT) {
+      autoSwitchChains.delete(agent.id)
+      if (recordRoomFailure) recordNoRoom(agent, tokens, { hard: true })
+      rt.warn('ds-bot: pausing idle overflow auto-switches for %s after %d consecutive switches', agent.id, AUTO_SWITCH_RESUME_LIMIT)
+      return false
+    }
     const evaluateGuard = () => {
       const currentTokens = local ? sizeOf(agent.session) : tokensOf(agent.session)
       const effectiveHard = (currentTokens ?? tokens ?? 0) >= lines.hard || overflow
@@ -5866,6 +5912,7 @@ export function install(rt) {
         midTurnCondensed.delete(agent.id)
         deferredPrune.delete(agent.id)
         deferredSwitch.delete(agent.id)
+        autoSwitchChains.delete(agent.id)
       }
       return
     }
@@ -5941,7 +5988,10 @@ export function install(rt) {
     const tokens = context.used
     lowerPartBase(agent.id, tokens)
     if (tokens !== undefined && tokens < lines.hard) clearHardCooldowns(agent.id)
-    if (tokens !== undefined && tokens < lines.check) deferredSwitch.delete(agent.id)
+    if (tokens !== undefined && tokens < lines.check) {
+      deferredSwitch.delete(agent.id)
+      autoSwitchChains.delete(agent.id)
+    }
     const condensed = context.compactions > (cliCompactions.get(agent.id) ?? 0)
     cliCompactions.set(agent.id, context.compactions)
     // Condensed past the check line and still there: a checkpoint that did not make
@@ -6105,6 +6155,17 @@ export function install(rt) {
     .trim()
 
   function displayItems(partId, events, session, seedTurn, options = {}) {
+    if (!Array.isArray(events) || events.length === 0) return []
+    if (events.length === 1) {
+      const ev = events[0]
+      const et = ev?.type
+      if (
+        et !== 'user/message'
+        && et !== 'assistant/message'
+        && !(et === 'tool/call' && (ev.data?.name === 'show_view' || ev.data?.name === 'ask_user'))
+        && !(et === 'deliverables/presented' && options.deliverables === true)
+      ) return []
+    }
     const fileMetadata = file => rt.projectGroupFile?.(partId, file) ?? file
     const safeText = text => rt.redactGroupVault?.(partId, text) ?? text
     const hidden = options.taskView === true ? new Set() : new Set(state.exchangeTurns[partId] ?? [])
@@ -6115,6 +6176,7 @@ export function install(rt) {
     // round's replies. A result without its call on the page (the page cut between
     // them) draws nothing rather than guessing.
     const relayCalls = new Set()
+    const viewSnapshots = new Map()
     const items = []
     // The turn/start still in effect. A steered or queued user message stays in
     // it; only another turn/start moves on. A later page does not repeat the
@@ -6187,8 +6249,17 @@ export function install(rt) {
             if (closed !== undefined) items.push({ kind: 'closed', closed, question: { question: String(args?.question ?? ''), ...(args?.detail ? { detail: String(args.detail) } : {}), options: Array.isArray(args?.options) ? args.options : [], multiSelect: args?.multiSelect === true }, callId, time: event.time })
             continue
           }
-          const view = normalizeView(args?.view)
-          const shown = checkShownView(args?.title, view)
+          const savedResolved = callId === null ? undefined : rt.own(rt.own(state.resolvedViews, partId), callId)
+          const resolved = savedResolved !== undefined
+            ? { shown: savedResolved }
+            : resolveViewInput(args?.title, args?.view, typeof args?.view_id === 'string' && args?.base_revision !== undefined ? viewSnapshots.get(args.view_id.trim()) : undefined)
+          const shown = resolved.error === undefined ? resolved.shown : { error: resolved.error }
+          const view = resolved.error === undefined ? resolved.shown.view : normalizeView(args?.view)
+          if (resolved.error === undefined && typeof args?.view_id === 'string' && args.view_id.trim() !== '') {
+            const vid = args.view_id.trim()
+            const prevSnap = viewSnapshots.get(vid)
+            viewSnapshots.set(vid, { ...resolved.shown, revision: (prevSnap?.revision ?? 0) + 1, ...(resolved.source !== undefined ? { source: resolved.source } : {}) })
+          }
           const pendingView = callId === null ? undefined : rt.own(state.views, partId)
           const pendingHasSeq = typeof pendingView?.callSeq === 'number' && Number.isInteger(pendingView.callSeq)
           // Match by exact tool/call event seq + callId so providers that reuse short
@@ -6312,7 +6383,12 @@ export function install(rt) {
           ...(source.changes === undefined ? {} : { changes: source.changes }),
           text: safeText(textOf(content).replace(/^\[Group post from (?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/, '')),
           ...(mentionRefs === undefined ? {} : { mentionRefs }),
-          ...(file ? { file, length: source.length, ...(source.wholePostMentionRefs === undefined ? {} : { wholePostMentionRefs: source.wholePostMentionRefs }) } : {}),
+          ...(file ? {
+            file,
+            length: source.length,
+            ...(Number.isFinite(source.displayLength) ? { displayLength: source.displayLength } : {}),
+            ...(source.wholePostMentionRefs === undefined ? {} : { wholePostMentionRefs: source.wholePostMentionRefs }),
+          } : {}),
           ...(presented.length > 0 ? { presented } : {}),
           time: event.time,
         })
@@ -6328,10 +6404,17 @@ export function install(rt) {
       } else if (source?.kind === SOURCE_KIND && source.handoff !== true && source.deferred !== true && source.silent !== true && ['request', 'reply', 'report', 'stopped', 'ask_back', 'answer'].includes(source.role)) {
         stamp(event, { kind: 'event', role: source.role, botId: source.senderSessionId ?? null, name: source.senderName ?? null, roomId: source.roomId ?? null, time: event.time })
       } else if (source?.kind === 'schedule') {
-        const text = textOf(rt.projectScheduleContent(partId, event.data.content))
-        const prompts = reminderPrompts(text)
-        stamp(event, { kind: 'event', role: 'schedule',
-          text: text === '[hidden until vault unlocks]' ? text : prompts.join(' · ').slice(0, 120), time: event.time })
+        // An administrative [SCHEDULE CHANGE] sync declares itself "not a delivery of
+        // the task": it never earns a transcript row — the fake "Routine started" line
+        // it used to surface as is exactly the noise the wake gate now refuses to burn
+        // a model step on. Genuine [SCHEDULE REMINDER] deliveries frame their prompts
+        // as JSON fields, so this first-line test can never swallow one.
+        if (!isScheduleChangeNotice({ source, content: event.data.content })) {
+          const text = textOf(rt.projectScheduleContent(partId, event.data.content))
+          const prompts = reminderPrompts(text)
+          stamp(event, { kind: 'event', role: 'schedule',
+            text: text === '[hidden until vault unlocks]' ? text : prompts.join(' · ').slice(0, 120), time: event.time })
+        }
       }
     }
     for (const entry of presented) {

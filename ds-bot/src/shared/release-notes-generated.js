@@ -1,6 +1,46 @@
 // Generated from src/shared/release-notes.json and ../CHANGELOG.md by `npm run build` (scripts/build-client.mjs). Do not edit by hand.
 export const RELEASE_NOTES = [
   {
+    "version": "0.4.10",
+    "date": "2026-12-11",
+    "notes": {
+      "zh": {
+        "items": [
+          "设置 → 模型新增多款服务商预设，支持在线拉取模型与一键测试连接",
+          "新增代码模式与脚本定时任务，Bot 可在隔离沙箱内高效执行多步操作",
+          "新增内置 X 连接器与独立对话脉络图、本地网页实时预览侧栏",
+          "审批、选模型与群成员状态统一进对话卡片与灵动岛，聊天界面更清爽",
+          "侧栏置顶支持拖拽排序，发消息秒清输入框且失败可无损重试，切聊更流畅",
+          "桌面端支持第三方界面插件与授权确认，手机端支持选文档并优化传图"
+        ],
+        "intro": "卡片与灵动岛全面统一，新增代码模式、X 连接器与实时预览。",
+        "sponsor": {
+          "title": "ModelGo 已内置",
+          "body": "一个 API Key 畅用主流顶尖模型，首充最高赠 $25。",
+          "provider": "modelgo",
+          "url": "https://modelgo.ai/?utm_source=dsbot&utm_medium=sponsorship&utm_content=release_notes&campaign_id=dsbot&ad_group_id=release_notes"
+        }
+      },
+      "en": {
+        "items": [
+          "Settings → Models adds popular provider presets, live model fetch, and one-click connection tests",
+          "Added Code Mode and scheduled check scripts so Bots can run multi-step tasks in an isolated sandbox",
+          "Added the built-in X connector, Thread Map timeline, and a localhost Live Preview side panel",
+          "Unified approvals, model picks, and member status into inline cards and the Dynamic Island",
+          "Drag to reorder pinned chats, instant composer clear with safe retry, and smoother rendering",
+          "Added desktop third-party UI plugins with consent checks, plus Android document picker and faster media"
+        ],
+        "intro": "Unified cards and Dynamic Island, plus Code Mode, X connector, and Live Preview.",
+        "sponsor": {
+          "title": "ModelGo built in",
+          "body": "One API key for leading models. Up to $25 bonus on first top-up.",
+          "provider": "modelgo",
+          "url": "https://modelgo.ai/?utm_source=dsbot&utm_medium=sponsorship&utm_content=release_notes&campaign_id=dsbot&ad_group_id=release_notes"
+        }
+      }
+    }
+  },
+  {
     "version": "0.4.9",
     "date": "2026-12-09",
     "notes": {
