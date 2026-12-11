@@ -1,12 +1,45 @@
 // Lightweight sidebar & badge inbox helpers split out of inbox.js so TeamSidebar
 // never pulls InboxPane (and every card/deep-view module it renders) into cold start.
-import { createElement as h } from 'react'
+import { createElement as h, useSyncExternalStore } from 'react'
 import { t } from './i18n.js'
+import { createSource } from './sources.js'
+import { currentPart } from './text.js'
 
 const NONE = Object.freeze([])
 
 /** The host's list, or none while it has not answered yet. */
 export const inboxItems = roster => (Array.isArray(roster?.inbox?.items) ? roster.inbox.items : NONE)
+
+// The page owns the filter while open; the headless Dock watcher reads the same scope.
+const inboxScope = createSource('all')
+export const setInboxScope = who => inboxScope.set(who)
+export const useInboxScope = () => useSyncExternalStore(inboxScope.subscribe, inboxScope.getSnapshot, inboxScope.getSnapshot)
+
+export function inboxWaiting(items, who = 'all') {
+  const seen = new Set()
+  return items.filter((item) => {
+    if ((who !== 'all' && item.botId !== who && item.roomId !== who) || seen.has(item.id)) return false
+    seen.add(item.id)
+    return true
+  })
+}
+
+/** Window completions are authoritative, including an empty map; status is only a fallback. */
+export function inboxReplies({ roster, statuses, completions, muted = {} }) {
+  return [
+    ...(roster?.bots ?? []).filter(bot => muted[bot.id] !== true && (completions !== undefined
+      ? completions[currentPart(bot)] === true
+      : statuses?.get?.(currentPart(bot))?.completionUnread === true)).map(bot => ({ id: bot.id, bot, at: bot.lastAt ?? 0, preview: bot.preview })),
+    ...(roster?.rooms ?? []).filter(room => muted[room.id] !== true && statuses?.get?.(room.sessionId ?? room.id)?.completionUnread === true)
+      .map(room => ({ id: room.id, room, at: room.lastAt ?? 0, preview: room.preview })),
+  ]
+}
+
+export function inboxVisible(input) {
+  const waiting = inboxWaiting(inboxItems(input.roster), input.who)
+  const replies = inboxReplies(input)
+  return { waiting, replies, count: waiting.length + replies.length }
+}
 
 export const secretRequestOf = (roster, item) => (roster.secretRequests?.[item.botId] ?? NONE).find(request => request.id === item.ref)
 export const isInboxOnlySecret = (roster, item) => item.kind === 'secret' && secretRequestOf(roster, item)?.roomId !== undefined

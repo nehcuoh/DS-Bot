@@ -1,5 +1,8 @@
 import { currentPart, turnOutlineOf } from './text.js'
 
+// Distinguish the pre-sync empty snapshot from a ready window with no unread replies.
+export const INITIAL_BOT_COMPLETIONS = Object.freeze({})
+
 export function watchBotCompletions({ roster, sessions, statuses, unread, ui, onReconcile }) {
   const seen = new Map()
   let lastTarget = null
@@ -57,7 +60,7 @@ export function watchBotCompletions({ roster, sessions, statuses, unread, ui, on
       }
     }
     for (const id of seen.keys()) if (!parts.has(id)) seen.delete(id)
-    if (Object.keys(next).length !== Object.keys(previous).length || Object.keys(next).some(id => previous[id] !== true)) unread.set(next)
+    if (previous === INITIAL_BOT_COMPLETIONS || Object.keys(next).length !== Object.keys(previous).length || Object.keys(next).some(id => previous[id] !== true)) unread.set(next)
   }
   const offRoster = roster.subscribe(sync)
   const offSessions = sessions.subscribe(sync)

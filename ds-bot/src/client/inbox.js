@@ -25,7 +25,7 @@ import { currentPart, previewOf } from './text.js'
 import { useNotifyPrefs } from './notification-watcher.js'
 import { t } from './i18n.js'
 import { INBOX_SECTIONS, inboxSummary, inboxTag } from './inbox-text.js'
-import { InboxEntry, InboxIcon, inboxItems, isInboxOnlySecret, secretRequestOf, waitLineOf, waitsOf } from './inbox-summary.js'
+import { InboxEntry, InboxIcon, inboxItems, inboxVisible, inboxWaiting, isInboxOnlySecret, secretRequestOf, setInboxScope, waitLineOf, waitsOf } from './inbox-summary.js'
 
 export { InboxEntry, InboxIcon, inboxItems, waitLineOf, waitsOf }
 
@@ -524,7 +524,9 @@ export function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWo
   // Reset a depleted filter synchronously during render so the empty state never flashes
   // for one frame before the effect restores `who` to 'all'.
   const activeWho = who !== 'all' && !sources.includes(who) ? 'all' : who
-  const shown = visible.filter(item => activeWho === 'all' || item.botId === activeWho || item.roomId === activeWho)
+  const shown = inboxWaiting(visible, activeWho)
+  useLayoutEffect(() => { setInboxScope(activeWho) }, [activeWho])
+  useLayoutEffect(() => () => setInboxScope('all'), [])
   const scopeKey = `${tab}\u0000${activeWho}`
   const scopeChanged = seenRef.current === null || seenRef.current.scope !== scopeKey
   const freshIds = scopeChanged ? NONE : items.filter(item => !seenRef.current.ids.has(item.id)).map(item => item.id)
@@ -553,15 +555,11 @@ export function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWo
   useEscape(() => actions.closeInbox?.())
   useCloseLayer(() => actions.closeInbox?.())
 
-  // Conversations with replies not read yet: a Bot's own chat, or a group chat. A Bot's
-  // chat reads the window's completions (bot-completions.js leaves out exchanges the user
-  // does not see) where it has them, else the Session's own status.
-  const completedBots = (useBotCompletions ?? useNothing)(map => Object.keys(map ?? {}).filter(id => map[id] === true).sort().join('|'))
-  const statusBots = (useSessionStatus ?? useNothing)(map => (roster.bots ?? []).map(bot => currentPart(bot)).filter(id => map?.get?.(id)?.completionUnread === true).join('|'))
-  const botUnread = (useBotCompletions ? completedBots : statusBots) ?? ''
-  const roomUnread = (useSessionStatus ?? useNothing)(map => (roster.rooms ?? []).filter(room => map?.get?.(room.sessionId ?? room.id)?.completionUnread === true).map(room => room.id).join('|')) ?? ''
-  const unreadParts = new Set(botUnread.split('|').filter(Boolean))
-  const unreadRoomIds = roomUnread.split('|').filter(Boolean)
+  const completions = (useBotCompletions ?? useNothing)(map => map)
+  const statuses = (useSessionStatus ?? useNothing)(map => map)
+  const { muted } = useNotifyPrefs()
+  const inbox = inboxVisible({ roster, statuses, completions, muted, who: activeWho })
+  const unreadRoomIds = inbox.replies.filter(entry => entry.room).map(entry => entry.id)
   const roomMetaKey = (useSessions ?? useNothing)(list => unreadRoomIds.map((id) => {
     const room = roster.roomsById?.[id]
     if (!room) return ''
@@ -572,14 +570,11 @@ export function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWo
     const [id, at, preview] = entry.split('\u0000')
     return [id, { at: Number(at) || 0, preview: preview ?? '' }]
   }) : [])
-  const { muted } = useNotifyPrefs()
-  const replies = [
-    ...(roster.bots ?? []).filter(bot => unreadParts.has(currentPart(bot)) && muted[bot.id] !== true).map(bot => ({ id: bot.id, bot, at: bot.lastAt ?? 0, preview: bot.preview })),
-    ...unreadRoomIds.filter(id => muted[id] !== true).map(id => roster.roomsById?.[id]).filter(Boolean).map((room) => {
-      const meta = roomMeta.get(room.id)
-      return { id: room.id, room, at: room.lastAt || meta?.at || 0, preview: room.preview || meta?.preview || '' }
-    }),
-  ].sort((a, b) => b.at - a.at)
+  const replies = inbox.replies.map((entry) => {
+    if (!entry.room) return entry
+    const meta = roomMeta.get(entry.id)
+    return { ...entry, at: entry.room.lastAt || meta?.at || 0, preview: entry.room.preview || meta?.preview || '' }
+  }).sort((a, b) => b.at - a.at)
 
   const sections = INBOX_SECTIONS.map(([group, title]) => {
     const rows = shown.filter(item => item.group === group).sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1))
@@ -654,7 +649,8 @@ export function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWo
     target?.scrollIntoView?.({ block: 'nearest' })
   }
 
-  const count = items.length
+  // Settled/exiting cards stay on screen briefly, but no longer require a decision.
+  const count = inbox.waiting.length
   const showPills = tab === 'wait' && sources.length > 1
   useLayoutEffect(() => {
     const node = pillsSlotRef.current

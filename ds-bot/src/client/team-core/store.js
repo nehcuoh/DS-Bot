@@ -2,6 +2,7 @@
 // activity, computer, memoryNews, live transcript notes, card counts, update
 // state, and cross-window unread/reaction/visit storage sync.
 import { readSidebar, SIDEBAR_MAX, SIDEBAR_MIN, toggledPref, writeSidebar } from '../frame-layout.js'
+import { INITIAL_BOT_COMPLETIONS } from '../bot-completions.js'
 import { createQuestionDrafts } from '../question-draft.js'
 import { migrateReactionKeys } from '../reaction-key.js'
 import { noteLeft, setUnread, sharedMap, toggleReaction } from '../shared-map.js'
@@ -62,7 +63,7 @@ export function createTeamStore({
   let seenAt = seenStore.read()
 
   const roster = createSource({ ...EMPTY_ROSTER, prefs: savedPrefs })
-  const botCompletions = createSource({})
+  const botCompletions = createSource(INITIAL_BOT_COMPLETIONS)
   const ui = createSource({
     details: null,
     view: 'details',

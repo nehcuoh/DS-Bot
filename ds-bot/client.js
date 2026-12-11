@@ -28578,6 +28578,86 @@ function writeSidebar(value, storage = globalThis.localStorage) {
   }
 }
 
+// src/client/bot-completions.js
+init_text();
+var INITIAL_BOT_COMPLETIONS = Object.freeze({});
+function watchBotCompletions({ roster, sessions: sessions2, statuses, unread, ui, onReconcile }) {
+  const seen = /* @__PURE__ */ new Map();
+  let lastTarget = null;
+  let pendingTarget = null;
+  const sync2 = () => {
+    const team = roster.getSnapshot();
+    const list = sessions2.getSnapshot();
+    const statusMap = statuses?.getSnapshot();
+    const uiSnap = ui?.getSnapshot?.();
+    const inboxOpen = uiSnap?.inbox === true;
+    const covered = inboxOpen || uiSnap?.chatCovered === true;
+    const rawTarget = typeof uiSnap?.inboxTarget === "string" && uiSnap.inboxTarget !== "" ? uiSnap.inboxTarget : null;
+    if (inboxOpen) {
+      lastTarget = null;
+      pendingTarget = null;
+    } else if (rawTarget !== lastTarget) {
+      lastTarget = rawTarget;
+      pendingTarget = rawTarget;
+    }
+    if (pendingTarget !== null && (list.byId[pendingTarget]?.retainedBy?.mainView ?? 0) > 0) pendingTarget = null;
+    const previous = unread.getSnapshot();
+    const next = {};
+    const parts = /* @__PURE__ */ new Set();
+    for (const bot of team.bots) {
+      const id = currentPart(bot);
+      parts.add(id);
+      const row = list.byId[id];
+      const active = (row?.retainedBy?.mainView ?? 0) > 0 && !covered && (pendingTarget === null || pendingTarget === id);
+      const status = statusMap?.get(id);
+      const hidden = team.exchangeTurns?.[id] ?? [];
+      const outline2 = turnOutlineOf(list, id);
+      if (!Array.isArray(outline2)) {
+        if (!active && (previous[id] === true || !seen.has(id) && hidden.length === 0 && status?.completionUnread === true)) next[id] = true;
+        continue;
+      }
+      const latest = outline2.at(-1);
+      const running = status?.running === true || row?.running === true;
+      const end = running && !latest?.response ? outline2.length - 2 : outline2.length - 1;
+      const closed = outline2[end]?.turn ?? -1;
+      if (active) {
+        seen.set(id, Math.max(seen.get(id) ?? -1, closed));
+        continue;
+      }
+      if (!seen.has(id)) {
+        const unreadLatest = status?.completionUnread === true && end === outline2.length - 1 && !hidden.includes(closed);
+        seen.set(id, unreadLatest ? outline2[end - 1]?.turn ?? -1 : closed);
+      }
+      for (let i = end; i >= 0 && outline2[i].turn > seen.get(id); i -= 1) {
+        if (hidden.includes(outline2[i].turn)) continue;
+        next[id] = true;
+        break;
+      }
+    }
+    for (const id of seen.keys()) if (!parts.has(id)) seen.delete(id);
+    if (previous === INITIAL_BOT_COMPLETIONS || Object.keys(next).length !== Object.keys(previous).length || Object.keys(next).some((id) => previous[id] !== true)) unread.set(next);
+  };
+  const offRoster = roster.subscribe(sync2);
+  const offSessions = sessions2.subscribe(sync2);
+  const offStatus = statuses?.subscribe(sync2);
+  const offUi = ui?.subscribe?.(sync2);
+  const offReconcile = typeof onReconcile === "function" ? onReconcile((sessionId, maxTurn) => {
+    if (!seen.has(sessionId) || !Number.isInteger(maxTurn)) return;
+    if (seen.get(sessionId) > maxTurn) {
+      seen.set(sessionId, maxTurn);
+      sync2();
+    }
+  }) : null;
+  sync2();
+  return () => {
+    offRoster();
+    offSessions();
+    offStatus?.();
+    offUi?.();
+    offReconcile?.();
+  };
+}
+
 // src/client/draft-keep.js
 init_text();
 var NO_FILES = [];
@@ -29790,7 +29870,7 @@ function createTeamStore({
   const seenStore = sharedMap(STORAGE.seen, storage);
   let seenAt = seenStore.read();
   const roster = createSource({ ...EMPTY_ROSTER, prefs: savedPrefs });
-  const botCompletions = createSource({});
+  const botCompletions = createSource(INITIAL_BOT_COMPLETIONS);
   const ui = createSource({
     details: null,
     view: "details",
@@ -62381,8 +62461,31 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
 // src/client/inbox-summary.js
 var import_react56 = require("react");
 init_i18n();
+init_text();
 var NONE3 = Object.freeze([]);
 var inboxItems = (roster) => Array.isArray(roster?.inbox?.items) ? roster.inbox.items : NONE3;
+var inboxScope = createSource("all");
+var setInboxScope = (who) => inboxScope.set(who);
+var useInboxScope = () => (0, import_react56.useSyncExternalStore)(inboxScope.subscribe, inboxScope.getSnapshot, inboxScope.getSnapshot);
+function inboxWaiting(items, who = "all") {
+  const seen = /* @__PURE__ */ new Set();
+  return items.filter((item) => {
+    if (who !== "all" && item.botId !== who && item.roomId !== who || seen.has(item.id)) return false;
+    seen.add(item.id);
+    return true;
+  });
+}
+function inboxReplies({ roster, statuses, completions, muted = {} }) {
+  return [
+    ...(roster?.bots ?? []).filter((bot) => muted[bot.id] !== true && (completions !== void 0 ? completions[currentPart(bot)] === true : statuses?.get?.(currentPart(bot))?.completionUnread === true)).map((bot) => ({ id: bot.id, bot, at: bot.lastAt ?? 0, preview: bot.preview })),
+    ...(roster?.rooms ?? []).filter((room2) => muted[room2.id] !== true && statuses?.get?.(room2.sessionId ?? room2.id)?.completionUnread === true).map((room2) => ({ id: room2.id, room: room2, at: room2.lastAt ?? 0, preview: room2.preview }))
+  ];
+}
+function inboxVisible(input) {
+  const waiting = inboxWaiting(inboxItems(input.roster), input.who);
+  const replies = inboxReplies(input);
+  return { waiting, replies, count: waiting.length + replies.length };
+}
 var secretRequestOf = (roster, item) => (roster.secretRequests?.[item.botId] ?? NONE3).find((request2) => request2.id === item.ref);
 var isInboxOnlySecret = (roster, item) => item.kind === "secret" && secretRequestOf(roster, item)?.roomId !== void 0;
 var blocks = (item) => item.group === "decide" && item.taskId === void 0;
@@ -85590,11 +85693,12 @@ function selectTrayBots({
         }
       }
     }
+    const part = currentPart(bot);
     for (const sid of ownedIds) {
       const status = statuses?.get?.(sid);
       if (status?.pendingInteraction !== void 0) pending = true;
       if (status?.running === true) working = true;
-      if (completions?.[sid] === true || status?.completionUnread === true) unread = true;
+      if (completions !== void 0 && sid === part ? completions[sid] === true : status?.completionUnread === true) unread = true;
       const at2 = activityTime(updatedAtBySession?.[sid]);
       if (at2 > lastAt) lastAt = at2;
     }
@@ -85772,6 +85876,8 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
   const roster = useRoster((value) => value);
   const statuses = useSessionStatus((map) => map);
   const completions = (useBotCompletions ?? useEmptyObj)((value) => value);
+  const { muted } = useNotifyPrefs();
+  const who = useInboxScope();
   const registryRev = (useRegistry ?? useZero)((value) => value);
   const viewing = useSessions((list) => Object.values(list.byId).find((session) => (session?.retainedBy?.mainView ?? 0) > 0)?.id ?? null);
   const recentOrderKey = useSessions((list) => botRecentOrderKey(roster, list?.byId));
@@ -85836,12 +85942,14 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
     }
     if (roster.ready !== false) seeded.current = true;
     previous.current = next;
-    const badge = badgeOf2(rows2);
+  }, [statuses, viewing, roster]);
+  const badge = inboxVisible({ roster, statuses, completions: useBotCompletions ? completions : void 0, muted, who }).count;
+  (0, import_react96.useEffect)(() => {
     if (badge !== lastBadge.current) {
       lastBadge.current = badge;
       bridge()?.setBadge?.(badge);
     }
-  }, [statuses, viewing, roster]);
+  }, [badge]);
   (0, import_react96.useEffect)(() => {
     const shell = bridge();
     if (typeof shell?.setTrayBots !== "function") return void 0;
@@ -85858,7 +85966,7 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
     const selected = selectTrayBots({
       roster,
       statuses,
-      completions,
+      completions: useBotCompletions && completions !== INITIAL_BOT_COMPLETIONS ? completions : void 0,
       work,
       recencyRank
     });
@@ -91810,7 +91918,11 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
     sourceOrderRef.current = sources;
   }, [sourcesKey]);
   const activeWho = who !== "all" && !sources.includes(who) ? "all" : who;
-  const shown = visible.filter((item) => activeWho === "all" || item.botId === activeWho || item.roomId === activeWho);
+  const shown = inboxWaiting(visible, activeWho);
+  (0, import_react112.useLayoutEffect)(() => {
+    setInboxScope(activeWho);
+  }, [activeWho]);
+  (0, import_react112.useLayoutEffect)(() => () => setInboxScope("all"), []);
   const scopeKey = `${tab}\0${activeWho}`;
   const scopeChanged = seenRef.current === null || seenRef.current.scope !== scopeKey;
   const freshIds = scopeChanged ? NONE4 : items.filter((item) => !seenRef.current.ids.has(item.id)).map((item) => item.id);
@@ -91840,12 +91952,11 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
   }, [who, sourcesKey]);
   useEscape(() => actions.closeInbox?.());
   useCloseLayer(() => actions.closeInbox?.());
-  const completedBots = (useBotCompletions ?? useNothing)((map) => Object.keys(map ?? {}).filter((id) => map[id] === true).sort().join("|"));
-  const statusBots = (useSessionStatus ?? useNothing)((map) => (roster.bots ?? []).map((bot) => currentPart(bot)).filter((id) => map?.get?.(id)?.completionUnread === true).join("|"));
-  const botUnread = (useBotCompletions ? completedBots : statusBots) ?? "";
-  const roomUnread = (useSessionStatus ?? useNothing)((map) => (roster.rooms ?? []).filter((room2) => map?.get?.(room2.sessionId ?? room2.id)?.completionUnread === true).map((room2) => room2.id).join("|")) ?? "";
-  const unreadParts = new Set(botUnread.split("|").filter(Boolean));
-  const unreadRoomIds = roomUnread.split("|").filter(Boolean);
+  const completions = (useBotCompletions ?? useNothing)((map) => map);
+  const statuses = (useSessionStatus ?? useNothing)((map) => map);
+  const { muted } = useNotifyPrefs();
+  const inbox = inboxVisible({ roster, statuses, completions, muted, who: activeWho });
+  const unreadRoomIds = inbox.replies.filter((entry) => entry.room).map((entry) => entry.id);
   const roomMetaKey = (useSessions ?? useNothing)((list) => unreadRoomIds.map((id) => {
     const room2 = roster.roomsById?.[id];
     if (!room2) return "";
@@ -91856,14 +91967,11 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
     const [id, at2, preview] = entry.split("\0");
     return [id, { at: Number(at2) || 0, preview: preview ?? "" }];
   }) : []);
-  const { muted } = useNotifyPrefs();
-  const replies = [
-    ...(roster.bots ?? []).filter((bot) => unreadParts.has(currentPart(bot)) && muted[bot.id] !== true).map((bot) => ({ id: bot.id, bot, at: bot.lastAt ?? 0, preview: bot.preview })),
-    ...unreadRoomIds.filter((id) => muted[id] !== true).map((id) => roster.roomsById?.[id]).filter(Boolean).map((room2) => {
-      const meta = roomMeta.get(room2.id);
-      return { id: room2.id, room: room2, at: room2.lastAt || meta?.at || 0, preview: room2.preview || meta?.preview || "" };
-    })
-  ].sort((a, b2) => b2.at - a.at);
+  const replies = inbox.replies.map((entry) => {
+    if (!entry.room) return entry;
+    const meta = roomMeta.get(entry.id);
+    return { ...entry, at: entry.room.lastAt || meta?.at || 0, preview: entry.room.preview || meta?.preview || "" };
+  }).sort((a, b2) => b2.at - a.at);
   const sections = INBOX_SECTIONS.map(([group, title]) => {
     const rows2 = shown.filter((item) => item.group === group).sort((a, b2) => a.at - b2.at || (a.id < b2.id ? -1 : 1));
     return { group, title, rows: rows2 };
@@ -91925,7 +92033,7 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
     target?.focus?.({ preventScroll: false });
     target?.scrollIntoView?.({ block: "nearest" });
   };
-  const count = items.length;
+  const count = inbox.waiting.length;
   const showPills = tab === "wait" && sources.length > 1;
   (0, import_react112.useLayoutEffect)(() => {
     const node = pillsSlotRef.current;
@@ -99182,85 +99290,6 @@ function installAgentForks({ sessions: sessions2, ownerOf, hasAgent, pending, ad
       }
       await Promise.allSettled([...forks, ...inFlight.values()]);
     }
-  };
-}
-
-// src/client/bot-completions.js
-init_text();
-function watchBotCompletions({ roster, sessions: sessions2, statuses, unread, ui, onReconcile }) {
-  const seen = /* @__PURE__ */ new Map();
-  let lastTarget = null;
-  let pendingTarget = null;
-  const sync2 = () => {
-    const team = roster.getSnapshot();
-    const list = sessions2.getSnapshot();
-    const statusMap = statuses?.getSnapshot();
-    const uiSnap = ui?.getSnapshot?.();
-    const inboxOpen = uiSnap?.inbox === true;
-    const covered = inboxOpen || uiSnap?.chatCovered === true;
-    const rawTarget = typeof uiSnap?.inboxTarget === "string" && uiSnap.inboxTarget !== "" ? uiSnap.inboxTarget : null;
-    if (inboxOpen) {
-      lastTarget = null;
-      pendingTarget = null;
-    } else if (rawTarget !== lastTarget) {
-      lastTarget = rawTarget;
-      pendingTarget = rawTarget;
-    }
-    if (pendingTarget !== null && (list.byId[pendingTarget]?.retainedBy?.mainView ?? 0) > 0) pendingTarget = null;
-    const previous = unread.getSnapshot();
-    const next = {};
-    const parts = /* @__PURE__ */ new Set();
-    for (const bot of team.bots) {
-      const id = currentPart(bot);
-      parts.add(id);
-      const row = list.byId[id];
-      const active = (row?.retainedBy?.mainView ?? 0) > 0 && !covered && (pendingTarget === null || pendingTarget === id);
-      const status = statusMap?.get(id);
-      const hidden = team.exchangeTurns?.[id] ?? [];
-      const outline2 = turnOutlineOf(list, id);
-      if (!Array.isArray(outline2)) {
-        if (!active && (previous[id] === true || !seen.has(id) && hidden.length === 0 && status?.completionUnread === true)) next[id] = true;
-        continue;
-      }
-      const latest = outline2.at(-1);
-      const running = status?.running === true || row?.running === true;
-      const end = running && !latest?.response ? outline2.length - 2 : outline2.length - 1;
-      const closed = outline2[end]?.turn ?? -1;
-      if (active) {
-        seen.set(id, Math.max(seen.get(id) ?? -1, closed));
-        continue;
-      }
-      if (!seen.has(id)) {
-        const unreadLatest = status?.completionUnread === true && end === outline2.length - 1 && !hidden.includes(closed);
-        seen.set(id, unreadLatest ? outline2[end - 1]?.turn ?? -1 : closed);
-      }
-      for (let i = end; i >= 0 && outline2[i].turn > seen.get(id); i -= 1) {
-        if (hidden.includes(outline2[i].turn)) continue;
-        next[id] = true;
-        break;
-      }
-    }
-    for (const id of seen.keys()) if (!parts.has(id)) seen.delete(id);
-    if (Object.keys(next).length !== Object.keys(previous).length || Object.keys(next).some((id) => previous[id] !== true)) unread.set(next);
-  };
-  const offRoster = roster.subscribe(sync2);
-  const offSessions = sessions2.subscribe(sync2);
-  const offStatus = statuses?.subscribe(sync2);
-  const offUi = ui?.subscribe?.(sync2);
-  const offReconcile = typeof onReconcile === "function" ? onReconcile((sessionId, maxTurn) => {
-    if (!seen.has(sessionId) || !Number.isInteger(maxTurn)) return;
-    if (seen.get(sessionId) > maxTurn) {
-      seen.set(sessionId, maxTurn);
-      sync2();
-    }
-  }) : null;
-  sync2();
-  return () => {
-    offRoster();
-    offSessions();
-    offStatus?.();
-    offUi?.();
-    offReconcile?.();
   };
 }
 
