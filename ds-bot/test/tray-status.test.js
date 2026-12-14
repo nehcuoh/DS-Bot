@@ -67,6 +67,25 @@ describe('tray status selection', () => {
     )
   })
 
+  test('window completions override stale raw unread after the source is ready', () => {
+    const roster = { bots: [{ id: 'b1', name: 'One', sessionId: 'part' }] }
+    const statuses = new Map([['part', { completionUnread: true }]])
+    assert.equal(selectTrayBots({ roster, statuses, completions: undefined })[0].state, 'unread', 'before first sync, raw status remains the fallback')
+    assert.equal(selectTrayBots({ roster, statuses, completions: {} })[0].state, 'idle', 'a ready empty map means read, not a missing source')
+    assert.equal(selectTrayBots({ roster, statuses, completions: { part: true } })[0].state, 'unread', 'genuine window unread remains visible')
+    assert.equal(statuses.get('part').completionUnread, true, 'the DSH observable is never mutated')
+  })
+
+  test('ready current-chat completions do not hide unread task Sessions or older parts', () => {
+    const bot = { id: 'b1', name: 'One', sessionId: 'part', parts: ['old-part', 'part'], tasks: [{ id: 't', sessionId: 'task' }] }
+    for (const sid of ['task', 'old-part']) {
+      const statuses = new Map([[sid, { completionUnread: true }], ['part', { completionUnread: true }]])
+      assert.equal(selectTrayBots({ roster: { bots: [bot] }, statuses, completions: {} })[0].state, 'unread', `${sid} is outside the current-chat completion map`)
+      assert.equal(statuses.get(sid).completionUnread, true)
+    }
+    assert.equal(selectTrayBots({ roster: { bots: [bot] }, statuses: new Map([['part', { completionUnread: true }]]), completions: {} })[0].state, 'idle', 'only the current part uses the ready read boundary')
+  })
+
   test('expands past default max up to maxActive when many Bots are active', () => {
     const bots = Array.from({ length: 10 }, (_, i) => ({
       id: `b${i}`,

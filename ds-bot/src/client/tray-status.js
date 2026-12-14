@@ -158,11 +158,13 @@ export function selectTrayBots({
       }
     }
 
+    const part = currentPart(bot)
     for (const sid of ownedIds) {
       const status = statuses?.get?.(sid)
       if (status?.pendingInteraction !== undefined) pending = true
       if (status?.running === true) working = true
-      if (completions?.[sid] === true || status?.completionUnread === true) unread = true
+      // Window completions cover only the current private chat, not task Sessions or old parts.
+      if (completions !== undefined && sid === part ? completions[sid] === true : status?.completionUnread === true) unread = true
       const at = activityTime(updatedAtBySession?.[sid])
       if (at > lastAt) lastAt = at
     }

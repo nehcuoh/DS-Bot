@@ -25,10 +25,12 @@ test('mute changes refresh New replies through the real React subscription, with
   const root = createRoot(win.document.getElementById('root'))
   try {
     win.localStorage.setItem('ds-bot:notify', JSON.stringify({ enabled: true, muted: { chief: true } }))
-    const code = await loadClientBundle("export { InboxPane } from './src/client/inbox.js'; export { changeNotify } from './src/client/notification-watcher.js'")
+    const code = await loadClientBundle("export { InboxPane } from './src/client/inbox.js'; export { changeNotify, NotificationWatcher } from './src/client/notification-watcher.js'")
     const module = { exports: {} }
     new Function('module', 'exports', 'require', code)(module, module.exports, id => id === 'react-dom' ? ReactDOM : React)
-    const { InboxPane, changeNotify } = module.exports
+    const { InboxPane, changeNotify, NotificationWatcher } = module.exports
+    const badges = []
+    win.dsBotApp = { setBadge: count => badges.push(count) }
     const bot = { id: 'chief', sessionId: 'chief-part', name: 'Chief' }
     const room = { id: 'ops', sessionId: 'ops-part', name: 'Ops', members: ['chief'] }
     const roster = {
@@ -39,27 +41,33 @@ test('mute changes refresh New replies through the real React subscription, with
       ] },
     }
     const statuses = new Map([['chief-part', { completionUnread: true }], ['ops-part', { completionUnread: true }]])
-    await act(async () => root.render(h(InboxPane, {
+    const props = {
       paneLeft: 280, roster, actions: { closeInbox() {}, openSession() {} },
+      useRoster: pick => pick(roster), useSessions: pick => pick({ byId: {} }),
       useWork: pick => pick({ approvals: [], paused: [] }),
       useComputer: pick => pick({ asks: {}, holds: {} }), useBrowserHolds: pick => pick({}),
       useSessionStatus: pick => pick(statuses), useBotCompletions: pick => pick({ 'chief-part': true }),
-    })))
+    }
+    await act(async () => root.render(h(React.Fragment, null, h(NotificationWatcher, props), h(InboxPane, props))))
     const tab = () => [...win.document.querySelectorAll('button')].find(node => node.textContent.startsWith('New replies'))
     const replyIds = () => [...win.document.querySelectorAll('.bt-ib-reply-row')].map(node => node.dataset.itemId).sort()
     await act(async () => tab().click())
     assert.deepEqual(replyIds(), ['reply:ops'], 'persisted mute applies on first render')
+    assert.equal(badges.at(-1), 3, 'two waiting cards plus one unmuted reply, not two conversations')
     await act(async () => changeNotify({ mute: { id: 'ops', on: true } }))
     assert.deepEqual(replyIds(), [])
     assert.match(win.document.body.textContent, /No new replies/)
     assert.equal(tab().textContent, 'New replies')
+    assert.equal(badges.at(-1), 2, 'muting both replies keeps both waiting cards')
     await act(async () => changeNotify({ mute: { id: 'chief', on: false } }))
     assert.deepEqual(replyIds(), ['reply:chief'], 'unmuting restores the row without root.render or a session event')
     assert.equal(tab().textContent, 'New replies1')
+    assert.equal(badges.at(-1), 3, 'unmute refreshes Dock without a session event')
     win.localStorage.setItem('ds-bot:notify', JSON.stringify({ enabled: true, muted: {} }))
     await act(async () => win.dispatchEvent(new win.StorageEvent('storage', { key: 'ds-bot:notify' })))
     assert.deepEqual(replyIds(), ['reply:chief', 'reply:ops'], 'another window changing prefs refreshes the list')
     assert.equal(tab().textContent, 'New replies2')
+    assert.equal(badges.at(-1), 4, 'storage event refreshes Dock and Inbox together')
     assert.ok([...statuses.values()].every(status => status.completionUnread), 'shared sidebar status remains unread')
     const waitTab = () => [...win.document.querySelectorAll('button')].find(node => node.textContent.startsWith('Waiting for you'))
     await act(async () => waitTab().click())
@@ -67,7 +75,8 @@ test('mute changes refresh New replies through the real React subscription, with
     await act(async () => chiefFilter().click())
     await act(async () => changeNotify({ mute: { id: 'chief', on: true } }))
     assert.equal(chiefFilter().getAttribute('aria-pressed'), 'true', 'mute changes preserve the waiting-source filter')
-    assert.equal(waitTab().textContent, 'Waiting for you2', 'muting does not reduce the waiting count')
+    assert.equal(waitTab().textContent, 'Waiting for you1', 'one card matches the active filter; muting does not remove it')
+    assert.equal(badges.at(-1), 2, 'filtered waiting card plus the unmuted group reply')
     assert.ok(win.document.querySelector('[data-item-id="blocked:chief"]'), 'the muted Bot still has its waiting card')
     await act(async () => tab().click())
     assert.deepEqual(replyIds(), ['reply:ops'], 'waiting-source filter does not override mute filtering in New replies')
